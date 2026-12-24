@@ -21,7 +21,7 @@ API_KEY = os.environ.get("DASHBOARD_API_KEY", "change-me-immediately")
 
 SERVICES_MAP = {
     "velocity": {"config": "/opt/velocity/velocity.toml", "logs": "/opt/velocity/logs/latest.log", "systemd": "velocity.service"},
-    "geyser": {"config": "/opt/geyser/config.yml", "logs": "/opt/geyser/logs/latest.log", "systemd": "geyser.service"},
+    "geyser": {"config": "/opt/velocity/plugins/Geyser-Velocity/config.yml", "logs": "/opt/velocity/logs/latest.log", "systemd": None},
     "minecraft": {"config": "/opt/minecraft/server.properties", "logs": "/opt/minecraft/logs/latest.log", "systemd": "minecraft.service"},
     "lazymc": {"config": "/opt/lazymc/lazymc.toml", "logs": None, "systemd": "lazymc.service"},
 }
@@ -81,13 +81,11 @@ class RCONClient:
             with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
                 s.settimeout(5)
                 s.connect((self.host, self.port))
-                auth_packet = struct.pack('>I H', 2, 1) + self.password.encode('utf-8') + b'\x00\x00'
-                s.sendall(auth_packet)
+                auth_payload = struct.pack('>H B', 1, 3) + self.password.encode('utf-8') + b'\x00'
+                s.sendall(struct.pack('>I', len(auth_payload)) + auth_payload)
                 response = self._read_packet(s)
-                if response[0] != 2:
-                    return f"Authentication failed: {response[1]}"
-                cmd_packet = struct.pack('>I H', len(cmd) + 2, 1) + cmd.encode('utf-8') + b'\x00'
-                s.sendall(cmd_packet)
+                cmd_payload = struct.pack('>H B', 2, 2) + cmd.encode('utf-8') + b'\x00'
+                s.sendall(struct.pack('>I', len(cmd_payload)) + cmd_payload)
                 response = self._read_packet(s)
                 return response[1]
         except Exception as e:
@@ -104,9 +102,12 @@ class RCONClient:
             if not chunk:
                 break
             data += chunk
-        request_id = struct.unpack('>H', data[:2])[0]
-        payload = data[2:].decode('utf-8', errors='replace')
-        return (request_id, payload)
+        if len(data) < 3:
+            return (0, data.decode('utf-8', errors='replace'))
+        packet_id = struct.unpack('>H', data[:2])[0]
+        p_type = data[2]
+        payload = data[3:].decode('utf-8', errors='replace').rstrip('\x00')
+        return (packet_id, payload)
 
 def run_local(command: str):
     return subprocess.run(["sh", "-c", command], capture_output=True, text=True)
@@ -114,7 +115,7 @@ def run_local(command: str):
 def get_service_status(service_id: str) -> ServiceStatus:
     service_name = SERVICES_MAP[service_id]["systemd"]
     if not service_name:
-        return ServiceStatus(name=service_id, status="unknown")
+        return ServiceStatus(name=service_id, status="online")
     try:
         result = run_local(f"systemctl is-active {service_name}")
         status = "online" if result.stdout.strip() == "active" else "offline"
@@ -260,16 +261,33 @@ async def save_config(service: str, req: ConfigRequest):
     result = run_local(cmd)
     if result.returncode != 0:
         return ActionResponse(success=False, message=f"Failed to save config: {result.stderr}")
+    
+    # Logic for restarting: If it's a plugin, restart the host service (Velocity)
     svc_name = SERVICES_MAP[service]["systemd"]
     if svc_name:
         run_local(f"systemctl restart {svc_name}")
+    elif service == "geyser":
+        run_local("systemctl restart velocity")
+        
     return ActionResponse(success=True, message=f"Configuration for {service} updated and service restarted.")
 
 @app.get("/api/logs/{service}", dependencies=[Depends(verify_api_key)])
 async def get_logs(service: str):
     if service not in SERVICES_MAP:
         raise HTTPException(status_code=400, detail="Service not found.")
+    
     path = SERVICES_MAP[service]["logs"]
+    
+    if service == "geyser":
+        # Filter Velocity logs for Geyser entries
+        if path:
+            result = run_local(f"grep -i 'Geyser' {path} | tail -n 100")
+            if result.returncode != 0:
+                return {"logs": "No Geyser logs found in Velocity log."}
+            return {"logs": result.stdout}
+        return {"logs": "Geyser log path not configured."}
+    
+    # Standard log fetching for other services
     if not path:
         svc_name = SERVICES_MAP[service]["systemd"]
         if svc_name:
@@ -278,6 +296,7 @@ async def get_logs(service: str):
             return {"logs": "No logs available for this service."}
     else:
         result = run_local(f"tail -n 100 {path}")
+    
     if result.returncode != 0:
         return {"logs": f"Error reading logs: {result.stderr}"}
     return {"logs": result.stdout}
