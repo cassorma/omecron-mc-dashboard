@@ -147,9 +147,6 @@ def get_jvm_heap_usage() -> float:
     try:
         for proc in psutil.process_iter(['pid', 'name', 'cmdline']):
             if proc.info['cmdline'] and any('paper' in s.lower() or 'spigot' in s.lower() for s in proc.info['cmdline']):
-                # We'll return the resident set size (RSS) as a percentage of total RAM
-                # for simplicity, or we could calculate based on -Xmx flags.
-                # Let's just return RSS in MB for now and the frontend can format it.
                 return proc.memory_info().rss / (1024 * 1024)
     except:
         pass
@@ -204,7 +201,6 @@ async def get_dashboard_status():
     services_info = [get_service_status(sid) for sid in SERVICES_MAP]
     ram = psutil.virtual_memory()
     
-    # Disk usage for /opt/minecraft
     try:
         disk = shutil.disk_usage("/opt/minecraft")
         disk_pct = (disk.used / disk.total) * 100
@@ -318,22 +314,16 @@ async def get_logs(service: str):
 
 @app.get("/api/worlds", dependencies=[Depends(verify_api_key)])
 async def list_worlds():
-    world_path = "/opt/minecraft/world"
+    world_root = "/opt/minecraft/world"
     try:
-        result = run_local(f"find {world_path} -maxdepth 1 -mindepth 1 -type d -exec du -sh {{}} +")
-        lines = result.stdout.strip().split('\\n') if result.stdout.strip() else []
-        worlds = []
-        for line in lines:
-            parts = line.split('\\t')
-            if len(parts) >= 2:
-                worlds.append({"name": os.path.basename(parts[1]), "size": parts[0]})
+        main_size = run_local(f"du -sh {world_root}").stdout.strip().split('\t')[0]
+        worlds = [{"name": "world", "size": main_size}]
         return {"worlds": worlds}
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error listing worlds: {str(e)}")
 
 @app.post("/api/worlds/{action}/{world}", response_model=ActionResponse, dependencies=[Depends(verify_api_key)])
 async def world_action(action: str, world: str):
-    # If it's the main world, use the root. Otherwise, use the subdir.
     if world == "world":
         world_path = "/opt/minecraft/world"
         tar_context = "/opt/minecraft"
@@ -354,13 +344,11 @@ async def world_action(action: str, world: str):
         timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
         backup_path = f"/opt/minecraft/backups/{world}_{timestamp}.tar.gz"
         run_local(f"mkdir -p /opt/minecraft/backups")
-        # tar -czf backup.tar.gz -C context target
         result = run_local(f"tar -czf {backup_path} -C {tar_context} {tar_target}")
         if result.returncode != 0:
             return ActionResponse(success=False, message=f"Backup failed: {result.stderr}")
         return ActionResponse(success=True, message=f"Backup created at {backup_path}")
     raise HTTPException(status_code=400, detail="Invalid action. Use delete, reset, or backup.")
-
 
 @app.get("/api/backups", dependencies=[Depends(verify_api_key)])
 async def list_backups():
@@ -410,7 +398,6 @@ async def export_world(world: str):
         raise HTTPException(status_code=500, detail=f"Export failed: {result.stderr}")
     
     return FileResponse(export_path, filename=export_filename, media_type="application/gzip")
-
 
 @app.post("/api/worlds/upload", dependencies=[Depends(verify_api_key)])
 async def upload_world(file: UploadFile = File(...)):
