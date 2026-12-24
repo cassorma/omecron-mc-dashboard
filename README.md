@@ -42,7 +42,7 @@ The Omecron MC Dashboard provides a "single-pane-of-glass" view into the state o
 
 ## ⚠️ Dependencies & Limitations
 - **TPS Reporting**: Requires the [spark](https://spark.lucko.me/) plugin to be installed on the Paper server for accurate real-time TPS tracking.
-- **Geyser Uptime**: Since Geyser is integrated as a Velocity plugin, it does not have a standalone systemd process; therefore, its individual uptime is not tracked separately from the Velocity proxy.
+- **Geyser Uptime**: Geyser is integrated as a Velocity plugin. Its uptime is reported as the uptime of the Velocity proxy process.
 
 ## 🔐 Security
 The API is secured via a mandatory `X-API-Key` header. Access is restricted to authorized administrative keys stored in the backend environment.
