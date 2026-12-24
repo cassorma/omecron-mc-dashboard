@@ -1,10 +1,20 @@
 import subprocess
 import psutil
 from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from typing import Dict, List
 
 app = FastAPI(title="Omecron MC Dashboard API")
+
+# Enable CORS for the React frontend
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"], # In production, this will be restricted to the specific dashboard domain
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 class ServiceStatus(BaseModel):
     name: str

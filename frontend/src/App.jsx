@@ -1,23 +1,41 @@
 import React, { useState, useEffect } from 'react';
 
-// Mock data for initial layout preview
-const MOCK_DATA = {
-  system: {
-    cpu_usage: 12.5,
-    ram_usage: 45.2,
-    ram_total: 8589934592,
-    ram_used: 3874474649,
-  },
-  services: [
-    { name: 'velocity.service', status: 'online', pid: 16112 },
-    { name: 'geyser.service', status: 'online', pid: 18568 },
-    { name: 'minecraft.service', status: 'online', pid: 18493 },
-  ]
-};
-
 function App() {
-  const [data, setData] = useState(MOCK_DATA);
+  const [data, setData] = useState(null);
+  const [error, setError] = useState(null);
   const [activeTab, setActiveTab] = useState('dashboard');
+  const [isLoading, setIsLoading] = useState(true);
+
+  const fetchStatus = async () => {
+    try {
+      const response = await fetch('http://10.20.209.113:8000/api/status');
+      if (!response.ok) {
+        throw new Error(`HTTP error! status: ${response.status}`);
+      }
+      const result = await response.json();
+      setData(result);
+      setError(null);
+    } catch (err) {
+      console.error('Failed to fetch server status:', err);
+      setError('Unable to connect to Dashboard API');
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    fetchStatus();
+    const interval = setInterval(fetchStatus, 10000); // Poll every 10 seconds
+    return () => clearInterval(interval);
+  }, []);
+
+  if (isLoading) {
+    return (
+      <div className="flex h-screen w-full items-center justify-center bg-[#0a0a0a] text-[#09add3] font-medium">
+        Initializing Omecron Dashboard...
+      </div>
+    );
+  }
 
   return (
     <div className="flex h-screen w-full overflow-hidden bg-[#0a0a0a] text-[#e5e7eb]">
@@ -66,9 +84,11 @@ function App() {
         <header className="h-16 border-b border-[#222] flex items-center justify-between px-8 bg-[#0f0f0f]">
           <div className="flex items-center gap-4">
             <h2 className="text-xl font-semibold capitalize">{activeTab}</h2>
-            <span className={`px-2 py-0.5 rounded text-xs font-medium ${data.services[0].status === 'online' ? 'bg-green-500/10 text-green-500' : 'bg-red-500/10 text-red-500'}`}>
-              ● {data.services[0].status.toUpperCase()}
+            {data && (
+              <span className={`px-2 py-0.5 rounded text-xs font-medium ${data.services[0]?.status === 'online' ? 'bg-green-500/10 text-green-500' : 'bg-red-500/10 text-red-500'}`}>
+              ● {data.services[0]?.status.toUpperCase()}
             </span>
+            )}
           </div>
           
           <div className="flex gap-3">
@@ -83,7 +103,13 @@ function App() {
 
         {/* Page View */}
         <div className="flex-1 overflow-y-auto p-8">
-          {activeTab === 'dashboard' && (
+          {error && (
+            <div className="mb-6 p-4 bg-red-500/10 border border-red-500/50 text-red-500 rounded-md text-sm">
+              ⚠️ {error}
+            </div>
+          )}
+
+          {activeTab === 'dashboard' && data && (
             <div className="space-y-8">
               {/* System Metrics Grid */}
               <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
