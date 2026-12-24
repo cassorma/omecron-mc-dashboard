@@ -5,6 +5,12 @@ function App() {
   const [error, setError] = useState(null);
   const [activeTab, setActiveTab] = useState('dashboard');
   const [isLoading, setIsLoading] = useState(true);
+  
+  // Console state
+  const [consoleInput, setConsoleInput] = useState('');
+  const [consoleLogs, setConsoleLogs] = useState([
+    { type: 'system', text: 'Welcome to Omecron Dashboard Console. Ready for commands...' }
+  ]);
 
   const fetchStatus = async () => {
     try {
@@ -23,9 +29,52 @@ function App() {
     }
   };
 
+  const handleServiceAction = async (action, service) => {
+    try {
+      const response = await fetch(`http://10.20.209.113:8000/api/service/${action}/${service}`, {
+        method: 'POST',
+      });
+      const result = await response.json();
+      if (!result.success) {
+        alert(`Error: ${result.message}`);
+      } else {
+        alert(result.message);
+        fetchStatus();
+      }
+    } catch (err) {
+      alert('Network error while controlling service');
+    }
+  };
+
+  const sendRconCommand = async (e) => {
+    e.preventDefault();
+    if (!consoleInput.trim()) return;
+
+    const cmd = consoleInput;
+    setConsoleInput('');
+    setConsoleLogs(prev => [...prev, { type: 'user', text: `> ${cmd}` }]);
+
+    try {
+      const response = await fetch('http://10.20.209.113:8000/api/rcon/send', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ command: cmd }),
+      });
+      const result = await response.json();
+      
+      if (result.success) {
+        setConsoleLogs(prev => [...prev, { type: 'server', text: result.message }]);
+      } else {
+        setConsoleLogs(prev => [...prev, { type: 'error', text: `Error: ${result.message}` }]);
+      }
+    } catch (err) {
+      setConsoleLogs(prev => [...prev, { type: 'error', text: 'Failed to send command' }]);
+    }
+  };
+
   useEffect(() => {
     fetchStatus();
-    const interval = setInterval(fetchStatus, 10000); // Poll every 10 seconds
+    const interval = setInterval(fetchStatus, 10000);
     return () => clearInterval(interval);
   }, []);
 
@@ -92,10 +141,16 @@ function App() {
           </div>
           
           <div className="flex gap-3">
-            <button className="px-3 py-1.5 bg-[#1e1e1e] hover:bg-[#2a2a2a] rounded text-sm font-medium transition-colors">
-              Restart
+            <button 
+              onClick={() => handleServiceAction('restart', 'minecraft.service')}
+              className="px-3 py-1.5 bg-[#1e1e1e] hover:bg-[#2a2a2a] rounded text-sm font-medium transition-colors"
+            >
+              Restart Server
             </button>
-            <button className="px-3 py-1.5 bg-red-600 hover:bg-red-700 rounded text-sm font-medium transition-colors text-white">
+            <button 
+              onClick={() => handleServiceAction('stop', 'minecraft.service')}
+              className="px-3 py-1.5 bg-red-600 hover:bg-red-700 rounded text-sm font-medium transition-colors text-white"
+            >
               Stop Server
             </button>
           </div>
@@ -145,6 +200,7 @@ function App() {
                       <th className="px-6 py-3">Service Name</th>
                       <th className="px-6 py-3">Status</th>
                       <th className="px-6 py-3">PID</th>
+                      <th className="px-6 py-3 text-right">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#222]">
@@ -157,6 +213,28 @@ function App() {
                           </span>
                         </td>
                         <td className="px-6 py-4 text-[#9ca3af] font-mono">{service.pid || 'N/A'}</td>
+                        <td className="px-6 py-4 text-right space-x-2">
+                          <button 
+                            onClick={() => handleServiceAction('start', service.name)}
+                            className={`px-2 py-1 rounded text-xs font-medium transition-colors ${service.status === 'online' ? 'opacity-50 cursor-not-allowed bg-gray-600' : 'bg-green-600 hover:bg-green-700 text-white'}`}
+                            disabled={service.status === 'online'}
+                          >
+                            Start
+                          </button>
+                          <button 
+                            onClick={() => handleServiceAction('restart', service.name)}
+                            className="px-2 py-1 rounded text-xs font-medium bg-blue-600 hover:bg-blue-700 text-white transition-colors"
+                          >
+                            Restart
+                          </button>
+                          <button 
+                            onClick={() => handleServiceAction('stop', service.name)}
+                            className={`px-2 py-1 rounded text-xs font-medium transition-colors ${service.status === 'offline' ? 'opacity-50 cursor-not-allowed bg-gray-600' : 'bg-red-600 hover:bg-red-700 text-white'}`}
+                            disabled={service.status === 'offline'}
+                          >
+                            Stop
+                          </button>
+                        </td>
                       </tr>
                     ))}
                   </tbody>
@@ -165,7 +243,40 @@ function App() {
             </div>
           )}
 
-          {activeTab !== 'dashboard' && (
+          {activeTab === 'console' && (
+            <div className="flex flex-col h-full bg-[#111] rounded-lg border border-[#222] overflow-hidden">
+              <div className="flex-1 p-4 font-mono text-sm overflow-y-auto space-y-1">
+                {consoleLogs.map((log, i) => (
+                  <div key={i} className={`
+                    ${log.type === 'user' ? 'text-[#09add3]' : ''}
+                    ${log.type === 'server' ? 'text-[#e5e7eb]' : ''}
+                    ${log.type === 'error' ? 'text-red-400' : ''}
+                    ${log.type === 'system' ? 'text-gray-500 italic' : ''}
+                  `}>
+                    {log.text}
+                  </div>
+                ))}
+              </div>
+              <form onSubmit={sendRconCommand} className="p-4 bg-[#1a1a1a] border-t border-[#222] flex gap-3">
+                <span className="text-[#09add3] font-mono self-center">&gt;</span>
+                <input 
+                  type="text" 
+                  value={consoleInput}
+                  onChange={(e) => setConsoleInput(e.target.value)}
+                  className="flex-1 bg-transparent border-none outline-none text-sm font-mono text-white"
+                  placeholder="Enter RCON command..."
+                />
+                <button 
+                  type="submit"
+                  className="px-4 py-1 bg-[#09add3] text-black rounded text-sm font-bold hover:bg-[#089ccb] transition-colors"
+                >
+                  Send
+                </button>
+              </form>
+            </div>
+          )}
+
+          {activeTab !== 'dashboard' && activeTab !== 'console' && (
             <div className="flex items-center justify-center h-full text-[#9ca3af] italic">
               {activeTab} view is currently under development.
             </div>

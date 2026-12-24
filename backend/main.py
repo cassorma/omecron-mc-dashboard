@@ -3,9 +3,15 @@ import psutil
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
-from typing import Dict, List
+from typing import Dict, List, Optional
+from mcrcon import MCRcon
 
 app = FastAPI(title="Omecron MC Dashboard API")
+
+# Configuration
+RCON_PASSWORD = "r7TpK9TV9OjL4N0d09OZDWC1"
+RCON_HOST = "127.0.0.1"
+RCON_PORT = 25575
 
 # Enable CORS for the React frontend
 app.add_middleware(
@@ -19,7 +25,7 @@ app.add_middleware(
 class ServiceStatus(BaseModel):
     name: str
     status: str
-    pid: int = None
+    pid: Optional[int] = None
 
 class SystemHealth(BaseModel):
     cpu_usage: float
@@ -30,6 +36,13 @@ class SystemHealth(BaseModel):
 class DashboardStatus(BaseModel):
     services: List[ServiceStatus]
     system: SystemHealth
+
+class CommandRequest(BaseModel):
+    command: str
+
+class ActionResponse(BaseModel):
+    success: bool
+    message: str
 
 def get_service_status(service_name: str) -> ServiceStatus:
     try:
@@ -77,6 +90,31 @@ async def get_dashboard_status():
     )
     
     return DashboardStatus(services=services_info, system=system_info)
+
+@app.post("/api/service/{action}/{service}", response_model=ActionResponse)
+async def control_service(action: str, service: str):
+    if action not in ["start", "stop", "restart"]:
+        raise HTTPException(status_code=400, detail="Invalid action. Use start, stop, or restart.")
+    
+    # Basic security: only allow our specific services
+    allowed_services = ["velocity.service", "geyser.service", "minecraft.service"]
+    if service not in allowed_services:
+        raise HTTPException(status_code=400, detail="Unauthorized service target.")
+
+    try:
+        subprocess.run(["systemctl", action, service], check=True)
+        return ActionResponse(success=True, message=f"Service {service} {action}ed successfully.")
+    except subprocess.CalledProcessError as e:
+        return ActionResponse(success=False, message=f"Failed to {action} {service}: {str(e)}")
+
+@app.post("/api/rcon/send", response_model=ActionResponse)
+async def send_rcon_command(req: CommandRequest):
+    try:
+        with MCRcon(RCON_HOST, RCON_PORT, RCON_PASSWORD) as mcr:
+            response = mcr.command(req.command)
+            return ActionResponse(success=True, message=response)
+    except Exception as e:
+        return ActionResponse(success=False, message=f"RCON Error: {str(e)}")
 
 if __name__ == "__main__":
     import uvicorn
