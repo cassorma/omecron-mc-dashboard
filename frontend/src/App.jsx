@@ -12,6 +12,16 @@ function App() {
     { type: 'system', text: 'Welcome to Omecron Dashboard Console. Ready for commands...' }
   ]);
 
+  // Config state
+  const [selectedConfigSvc, setSelectedConfigSvc] = useState('velocity');
+  const [configContent, setConfigContent] = useState('');
+  const [isSavingConfig, setIsSavingConfig] = useState(false);
+
+  // Logs state
+  const [selectedLogSvc, setSelectedLogSvc] = useState('minecraft');
+  const [logContent, setLogContent] = useState('');
+  const [isFetchingLogs, setIsFetchingLogs] = useState(false);
+
   const fetchStatus = async () => {
     try {
       const response = await fetch('http://10.20.209.113:8000/api/status');
@@ -72,6 +82,52 @@ function App() {
     }
   };
 
+  const loadConfig = async (svc) => {
+    setSelectedConfigSvc(svc);
+    try {
+      const response = await fetch(`http://10.20.209.113:8000/api/config/${svc}`);
+      const result = await response.json();
+      setConfigContent(result.content || '');
+    } catch (err) {
+      alert('Failed to load configuration');
+    }
+  };
+
+  const saveConfig = async () => {
+    setIsSavingConfig(true);
+    try {
+      const response = await fetch(`http://10.20.209.113:8000/api/config/${selectedConfigSvc}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ content: configContent }),
+      });
+      const result = await response.json();
+      if (result.success) {
+        alert('Configuration saved and service restarted!');
+      } else {
+        alert(`Error: ${result.message}`);
+      }
+    } catch (err) {
+      alert('Network error while saving config');
+    } finally {
+      setIsSavingConfig(false);
+    }
+  };
+
+  const fetchLogs = async (svc) => {
+    setSelectedLogSvc(svc);
+    setIsFetchingLogs(true);
+    try {
+      const response = await fetch(`http://10.20.209.113:8000/api/logs/${svc}`);
+      const result = await response.json();
+      setLogContent(result.logs || '');
+    } catch (err) {
+      setLogContent('Error fetching logs.');
+    } finally {
+      setIsFetchingLogs(false);
+    }
+  };
+
   useEffect(() => {
     fetchStatus();
     const interval = setInterval(fetchStatus, 10000);
@@ -107,6 +163,12 @@ function App() {
             className={`w-full text-left px-4 py-2 rounded-md transition-colors ${activeTab === 'console' ? 'bg-[#1e1e1e] text-[#09add3]' : 'hover:bg-[#1a1a1a]'}`}
           >
             💻 Console
+          </button>
+          <button 
+            onClick={() => setActiveTab('logs')}
+            className={`w-full text-left px-4 py-2 rounded-md transition-colors ${activeTab === 'logs' ? 'bg-[#1e1e1e] text-[#09add3]' : 'hover:bg-[#1a1a1a]'}`}
+          >
+            📜 Logs
           </button>
           <button 
             onClick={() => setActiveTab('players')}
@@ -166,7 +228,6 @@ function App() {
 
           {activeTab === 'dashboard' && data && (
             <div className="space-y-8">
-              {/* System Metrics Grid */}
               <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
                 <div className="bsm-card p-6">
                   <div className="text-sm text-[#9ca3af] mb-2">CPU Usage</div>
@@ -189,7 +250,6 @@ function App() {
                 </div>
               </div>
 
-              {/* Services Status Table */}
               <div className="bsm-card overflow-hidden">
                 <div className="px-6 py-4 border-b border-[#222] bg-[#1a1a1a]">
                   <h3 className="font-semibold">Infrastructure Services</h3>
@@ -276,7 +336,69 @@ function App() {
             </div>
           )}
 
-          {activeTab !== 'dashboard' && activeTab !== 'console' && (
+          {activeTab === 'logs' && (
+            <div className="space-y-6">
+              <div className="flex items-center gap-4">
+                <select 
+                  value={selectedLogSvc} 
+                  onChange={(e) => fetchLogs(e.target.value)}
+                  className="bg-[#1e1e1e] border border-[#333] text-white px-4 py-2 rounded-md outline-none"
+                >
+                  <option value="minecraft">Minecraft Server</option>
+                  <option value="velocity">Velocity Proxy</option>
+                  <option value="geyser">Geyser Standalone</option>
+                  <option value="lazymc">LazyMC (Journalctl)</option>
+                </select>
+                <button 
+                  onClick={() => fetchLogs(selectedLogSvc)}
+                  className="px-4 py-2 bg-[#09add3] text-black rounded-md font-bold hover:bg-[#089ccb] transition-colors"
+                >
+                  Refresh Logs
+                </button>
+              </div>
+              <div className="bsm-card p-4 bg-[#0a0a0a] font-mono text-sm overflow-x-auto h-[600px] overflow-y-auto border border-[#222]">
+                <pre className="text-[#9ca3af] whitespace-pre-wrap">{isFetchingLogs ? 'Fetching logs...' : logContent}</pre>
+              </div>
+            </div>
+          )}
+
+          {activeTab === 'settings' && (
+            <div className="space-y-8">
+              <div className="bsm-card p-6">
+                <div className="flex items-center justify-between mb-6">
+                  <h3 className="text-xl font-semibold">Configuration Editor</h3>
+                  <select 
+                    value={selectedConfigSvc} 
+                    onChange={(e) => loadConfig(e.target.value)}
+                    className="bg-[#1e1e1e] border border-[#333] text-white px-4 py-2 rounded-md outline-none"
+                  >
+                    <option value="velocity">Velocity Proxy</option>
+                    <option value="lazymc">LazyMC Hibernation</option>
+                    <option value="minecraft">Minecraft Server</option>
+                    <option value="geyser">Geyser Standalone</option>
+                  </select>
+                </div>
+                <div className="relative">
+                  <textarea 
+                    value={configContent}
+                    onChange={(e) => setConfigContent(e.target.value)}
+                    className="w-full h-[500px] bg-[#0a0a0a] border border-[#333] text-[#e5e7eb] font-mono p-4 rounded-md outline-none focus:border-[#09add3] transition-colors"
+                  ></textarea>
+                  <div className="absolute bottom-4 right-4">
+                    <button 
+                      onClick={saveConfig}
+                      disabled={isSavingConfig}
+                      className="px-6 py-2 bg-[#09add3] text-black rounded-md font-bold hover:bg-[#089ccb] transition-colors disabled:opacity-50"
+                    >
+                      {isSavingConfig ? 'Saving...' : 'Save & Restart'}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {activeTab !== 'dashboard' && activeTab !== 'console' && activeTab !== 'logs' && activeTab !== 'settings' && (
             <div className="flex items-center justify-center h-full text-[#9ca3af] italic">
               {activeTab} view is currently under development.
             </div>
