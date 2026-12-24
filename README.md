@@ -40,6 +40,10 @@ The Omecron MC Dashboard provides a "single-pane-of-glass" view into the state o
 - **World Manager**: Create backups, export worlds, and upload new world data.
 - **Plugin Manager**: List installed plugins, export them, or remove them.
 
+## ⚠️ Dependencies & Limitations
+- **TPS Reporting**: Requires the [spark](https://spark.lucko.me/) plugin to be installed on the Paper server for accurate real-time TPS tracking.
+- **Geyser Uptime**: Since Geyser is integrated as a Velocity plugin, it does not have a standalone systemd process; therefore, its individual uptime is not tracked separately from the Velocity proxy.
+
 ## 🔐 Security
 The API is secured via a mandatory `X-API-Key` header. Access is restricted to authorized administrative keys stored in the backend environment.
 
