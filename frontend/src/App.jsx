@@ -355,7 +355,7 @@ function App() {
       <aside className="w-56 bg-[#161616] border-r border-[#242424] flex flex-col">
         <div className="p-5 border-b border-[#242424] flex items-center gap-3 bg-[#1a1a1a]">
           <div className="w-3 h-3 bg-blue-500 rounded-sm shadow-[0_0_10px_rgba(59,130,246,0.5)]"></div>
-          <span className="font-bold tracking-tight uppercase text-white text-sm">Omecron Admin</span>
+          <span className="font-bold tracking-tight uppercase text-white text-sm">Omecron Minecraft Admin</span>
         </div>
         <nav className="flex-1 p-3 space-y-1">
           <button onClick={() => setActiveTab('dashboard')} className={"w-full text-left px-3 py-2 rounded-sm transition-all " + (activeTab === 'dashboard' ? 'bg-[#242424] text-white shadow-inner' : 'hover:bg-[#1f1f1f] text-gray-500')}>
