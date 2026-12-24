@@ -5,7 +5,7 @@ import socket
 import os
 import datetime
 import shutil
-from fastapi import FastAPI, HTTPException, UploadFile, File
+from fastapi import FastAPI, HTTPException, UploadFile, File, Depends, Header
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
@@ -18,13 +18,14 @@ app = FastAPI(title="Omecron MC Dashboard API")
 RCON_PASSWORD = os.environ.get("RCON_PASSWORD", "default_fallback_if_needed")
 RCON_HOST = "127.0.0.1"
 RCON_PORT = 25575
+API_KEY = os.environ.get("DASHBOARD_API_KEY", "change-me-immediately")
 
 # Service Mapping
 SERVICES_MAP = {
     "velocity": {"config": "/opt/velocity/velocity.toml", "logs": "/opt/velocity/logs/latest.log", "systemd": "velocity.service"},
     "geyser": {"config": "/opt/geyser/config.yml", "logs": "/opt/geyser/logs/latest.log", "systemd": "geyser.service"},
     "minecraft": {"config": "/opt/minecraft/server.properties", "logs": "/opt/minecraft/logs/latest.log", "systemd": "minecraft.service"},
-    "lazymc": {"config": "/opt/lazymc/lazymc.toml", "logs": None, "systemd": None},
+    "lazymc": {"config": "/opt/lazymc/lazymc.toml", "logs": None, "systemd": "lazymc.service"},
 }
 
 app.add_middleware(
@@ -34,6 +35,12 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# --- Security Dependency ---
+async def verify_api_key(x_api_key: str = Header(None)):
+    if x_api_key != API_KEY:
+        raise HTTPException(status_code=403, detail="Invalid or missing API Key")
+    return x_api_key
 
 class ServiceStatus(BaseModel):
     name: str
@@ -46,6 +53,7 @@ class SystemHealth(BaseModel):
     ram_usage: float
     ram_total: int
     ram_used: int
+    disk_usage: float
 
 class DashboardStatus(BaseModel):
     services: List[ServiceStatus]
@@ -60,6 +68,10 @@ class ConfigRequest(BaseModel):
 class ActionResponse(BaseModel):
     success: bool
     message: str
+
+class PlayerActionRequest(BaseModel):
+    player: str
+    action: str
 
 class RCONClient:
     def __init__(self, host, port, password):
@@ -122,23 +134,93 @@ def get_service_status(service_id: str) -> ServiceStatus:
     except Exception as e:
         return ServiceStatus(name=service_id, status=f"error: {str(e)}")
 
+class ServerMetrics(BaseModel):
+    tps: float
+    players_online: int
+    players_max: int
+    player_list: List[str]
+    hibernation_state: str
+    jvm_heap_usage: float
+
+def get_jvm_heap_usage() -> float:
+    """Estimate JVM heap usage by finding the Paper process."""
+    try:
+        for proc in psutil.process_iter(['pid', 'name', 'cmdline']):
+            if proc.info['cmdline'] and any('paper' in s.lower() or 'spigot' in s.lower() for s in proc.info['cmdline']):
+                # We'll return the resident set size (RSS) as a percentage of total RAM
+                # for simplicity, or we could calculate based on -Xmx flags.
+                # Let's just return RSS in MB for now and the frontend can format it.
+                return proc.memory_info().rss / (1024 * 1024)
+    except:
+        pass
+    return 0.0
+
+def get_server_metrics() -> ServerMetrics:
+    client = RCONClient(RCON_HOST, RCON_PORT, RCON_PASSWORD)
+    
+    tps_raw = client.send_command("tps")
+    try:
+        tps_val = float(tps_raw.split(",")[0].replace("TPS: ", "").strip())
+    except:
+        tps_val = 0.0
+        
+    list_raw = client.send_command("list")
+    try:
+        parts = list_raw.split(" of ")
+        online = int(parts[0].split("There are ")[1])
+        max_players = int(parts[1].split(" players online:")[0])
+        
+        names_part = list_raw.split("players online:")[-1].strip()
+        player_list = [name.strip() for name in names_part.split(",")] if names_part else []
+    except:
+        online, max_players, player_list = 0, 100, []
+        
+    hib_status = "Unknown"
+    res = run_local("systemctl is-active lazymc")
+    if res.stdout.strip() == "active":
+        hib_status = "Hibernating/Idle"
+    else:
+        hib_status = "Active/Wake"
+        
+    return ServerMetrics(
+        tps=tps_val, 
+        players_online=online, 
+        players_max=max_players, 
+        player_list=player_list, 
+        hibernation_state=hib_status,
+        jvm_heap_usage=get_jvm_heap_usage()
+    )
+
+@app.get("/api/metrics", response_model=ServerMetrics, dependencies=[Depends(verify_api_key)])
+async def get_metrics():
+    return get_server_metrics()
+
 @app.get("/api/health")
 async def health_check():
     return {"status": "ok", "message": "Omecron MC Dashboard API is running"}
 
-@app.get("/api/status", response_model=DashboardStatus)
+@app.get("/api/status", response_model=DashboardStatus, dependencies=[Depends(verify_api_key)])
 async def get_dashboard_status():
     services_info = [get_service_status(sid) for sid in SERVICES_MAP]
     ram = psutil.virtual_memory()
+    
+    # Disk usage for /opt/minecraft
+    try:
+        disk = shutil.disk_usage("/opt/minecraft")
+        disk_pct = (disk.used / disk.total) * 100
+    except:
+        disk_pct = 0.0
+
     system_info = SystemHealth(
         cpu_usage=psutil.cpu_percent(interval=1),
         ram_usage=ram.percent,
         ram_total=ram.total,
-        ram_used=ram.used
+        ram_used=ram.used,
+        disk_usage=disk_pct
     )
     return DashboardStatus(services=services_info, system=system_info)
 
-@app.post("/api/service/{action}/{service}", response_model=ActionResponse)
+@app.post("/api/service/{action}/{service}", response_model=ActionResponse, dependencies=[Depends(verify_api_key)])
 async def control_service(action: str, service: str):
     if action not in ["start", "stop", "restart"]:
         raise HTTPException(status_code=400, detail="Invalid action.")
@@ -153,7 +235,7 @@ async def control_service(action: str, service: str):
     except Exception as e:
         return ActionResponse(success=False, message=f"Failed: {str(e)}")
 
-@app.post("/api/rcon/send", response_model=ActionResponse)
+@app.post("/api/rcon/send", response_model=ActionResponse, dependencies=[Depends(verify_api_key)])
 async def send_rcon_command(req: CommandRequest):
     client = RCONClient(RCON_HOST, RCON_PORT, RCON_PASSWORD)
     response = client.send_command(req.command)
@@ -161,7 +243,38 @@ async def send_rcon_command(req: CommandRequest):
         return ActionResponse(success=False, message=response)
     return ActionResponse(success=True, message=response)
 
-@app.get("/api/config/{service}")
+@app.post("/api/players/action", response_model=ActionResponse, dependencies=[Depends(verify_api_key)])
+async def player_action(req: PlayerActionRequest):
+    action_map = {
+        "kick": f"kick {req.player} Dashboard Management",
+        "ban": f"ban {req.player} Banned via Dashboard",
+        "op": f"op {req.player}",
+        "deop": f"deop {req.player}"
+    }
+    if req.action not in action_map:
+        raise HTTPException(status_code=400, detail="Invalid action.")
+    
+    client = RCONClient(RCON_HOST, RCON_PORT, RCON_PASSWORD)
+    response = client.send_command(action_map[req.action])
+    return ActionResponse(success=True, message=response)
+
+@app.post("/api/lp/user/{user}/group/{action}/{group}", response_model=ActionResponse, dependencies=[Depends(verify_api_key)])
+async def lp_group_action(user: str, action: str, group: str):
+    cmd_action = "add" if action == "add" else "remove"
+    cmd = f"lp user {user} parent {cmd_action} {group}"
+    client = RCONClient(RCON_HOST, RCON_PORT, RCON_PASSWORD)
+    response = client.send_command(cmd)
+    return ActionResponse(success=True, message=response)
+
+@app.post("/api/lp/user/{user}/permission/{action}/{perm}", response_model=ActionResponse, dependencies=[Depends(verify_api_key)])
+async def lp_perm_action(user: str, action: str, perm: str):
+    val = "true" if action == "set_true" else "false"
+    cmd = f"lp user {user} permission set {perm} {val}"
+    client = RCONClient(RCON_HOST, RCON_PORT, RCON_PASSWORD)
+    response = client.send_command(cmd)
+    return ActionResponse(success=True, message=response)
+
+@app.get("/api/config/{service}", dependencies=[Depends(verify_api_key)])
 async def get_config(service: str):
     if service not in SERVICES_MAP:
         raise HTTPException(status_code=400, detail="Service not found.")
@@ -171,7 +284,7 @@ async def get_config(service: str):
         raise HTTPException(status_code=500, detail=f"Could not read config: {result.stderr}")
     return {"content": result.stdout}
 
-@app.post("/api/config/{service}", response_model=ActionResponse)
+@app.post("/api/config/{service}", response_model=ActionResponse, dependencies=[Depends(verify_api_key)])
 async def save_config(service: str, req: ConfigRequest):
     if service not in SERVICES_MAP:
         raise HTTPException(status_code=400, detail="Service not found.")
@@ -186,7 +299,7 @@ async def save_config(service: str, req: ConfigRequest):
         run_local(f"systemctl restart {svc_name}")
     return ActionResponse(success=True, message=f"Configuration for {service} updated and service restarted.")
 
-@app.get("/api/logs/{service}")
+@app.get("/api/logs/{service}", dependencies=[Depends(verify_api_key)])
 async def get_logs(service: str):
     if service not in SERVICES_MAP:
         raise HTTPException(status_code=400, detail="Service not found.")
@@ -203,25 +316,36 @@ async def get_logs(service: str):
         return {"logs": f"Error reading logs: {result.stderr}"}
     return {"logs": result.stdout}
 
-@app.get("/api/worlds")
+@app.get("/api/worlds", dependencies=[Depends(verify_api_key)])
 async def list_worlds():
     world_path = "/opt/minecraft/world"
     try:
         result = run_local(f"find {world_path} -maxdepth 1 -mindepth 1 -type d -exec du -sh {{}} +")
-        lines = result.stdout.strip().split('\n') if result.stdout.strip() else []
+        lines = result.stdout.strip().split('\\n') if result.stdout.strip() else []
         worlds = []
         for line in lines:
-            parts = line.split('\t')
+            parts = line.split('\\t')
             if len(parts) >= 2:
                 worlds.append({"name": os.path.basename(parts[1]), "size": parts[0]})
         return {"worlds": worlds}
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error listing worlds: {str(e)}")
 
-@app.post("/api/worlds/{action}/{world}", response_model=ActionResponse)
+@app.post("/api/worlds/{action}/{world}", response_model=ActionResponse, dependencies=[Depends(verify_api_key)])
 async def world_action(action: str, world: str):
-    world_path = f"/opt/minecraft/world/{world}"
+    # If it's the main world, use the root. Otherwise, use the subdir.
+    if world == "world":
+        world_path = "/opt/minecraft/world"
+        tar_context = "/opt/minecraft"
+        tar_target = "world"
+    else:
+        world_path = f"/opt/minecraft/world/{world}"
+        tar_context = "/opt/minecraft/world"
+        tar_target = world
+
     if action == "delete" or action == "reset":
+        if world == "world":
+            return ActionResponse(success=False, message="Cannot delete the primary world directory.")
         result = run_local(f"rm -rf {world_path}")
         if result.returncode != 0:
             return ActionResponse(success=False, message=f"Failed to {action} world: {result.stderr}")
@@ -230,28 +354,65 @@ async def world_action(action: str, world: str):
         timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
         backup_path = f"/opt/minecraft/backups/{world}_{timestamp}.tar.gz"
         run_local(f"mkdir -p /opt/minecraft/backups")
-        result = run_local(f"tar -czf {backup_path} -C /opt/minecraft/world {world}")
+        # tar -czf backup.tar.gz -C context target
+        result = run_local(f"tar -czf {backup_path} -C {tar_context} {tar_target}")
         if result.returncode != 0:
             return ActionResponse(success=False, message=f"Backup failed: {result.stderr}")
         return ActionResponse(success=True, message=f"Backup created at {backup_path}")
     raise HTTPException(status_code=400, detail="Invalid action. Use delete, reset, or backup.")
 
-@app.get("/api/worlds/export/{world}")
+
+@app.get("/api/backups", dependencies=[Depends(verify_api_key)])
+async def list_backups():
+    backup_path = "/opt/minecraft/backups"
+    try:
+        result = run_local(f"ls -lh {backup_path}")
+        lines = result.stdout.strip().split('\\n') if result.stdout.strip() else []
+        backups = []
+        for line in lines:
+            parts = line.split()
+            if len(parts) >= 9:
+                backups.append({"name": parts[-1], "size": parts[4], "date": f"{parts[5]} {parts[6]} {parts[7]}"})
+        return {"backups": backups}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Error listing backups: {str(e)}")
+
+@app.post("/api/backups/restore/{backup_name}", response_model=ActionResponse, dependencies=[Depends(verify_api_key)])
+async def restore_backup(backup_name: str):
+    backup_path = f"/opt/minecraft/backups/{backup_name}"
+    if not os.path.exists(backup_path):
+        raise HTTPException(status_code=404, detail="Backup not found.")
+    
+    result = run_local(f"tar -xzf {backup_path} -C /opt/minecraft/world")
+    if result.returncode != 0:
+        return ActionResponse(success=False, message=f"Restore failed: {result.stderr}")
+    return ActionResponse(success=True, message=f"Backup {backup_name} restored successfully.")
+
+@app.get("/api/worlds/export/{world}", dependencies=[Depends(verify_api_key)])
 async def export_world(world: str):
-    world_path = f"/opt/minecraft/world/{world}"
+    if world == "world":
+        world_path = "/opt/minecraft/world"
+        tar_context = "/opt/minecraft"
+        tar_target = "world"
+    else:
+        world_path = f"/opt/minecraft/world/{world}"
+        tar_context = "/opt/minecraft/world"
+        tar_target = world
+        
     if not os.path.exists(world_path):
         raise HTTPException(status_code=404, detail="World not found.")
     
     export_filename = f"{world}_export.tar.gz"
     export_path = f"/tmp/{export_filename}"
     
-    result = run_local(f"tar -czf {export_path} -C /opt/minecraft/world {world}")
+    result = run_local(f"tar -czf {export_path} -C {tar_context} {tar_target}")
     if result.returncode != 0:
         raise HTTPException(status_code=500, detail=f"Export failed: {result.stderr}")
     
     return FileResponse(export_path, filename=export_filename, media_type="application/gzip")
 
-@app.post("/api/worlds/upload")
+
+@app.post("/api/worlds/upload", dependencies=[Depends(verify_api_key)])
 async def upload_world(file: UploadFile = File(...)):
     try:
         temp_path = f"/tmp/{file.filename}"
@@ -267,12 +428,12 @@ async def upload_world(file: UploadFile = File(...)):
     except Exception as e:
         return ActionResponse(success=False, message=f"Unexpected error: {str(e)}")
 
-@app.get("/api/plugins")
+@app.get("/api/plugins", dependencies=[Depends(verify_api_key)])
 async def list_plugins():
     plugin_path = "/opt/minecraft/plugins"
     try:
         result = run_local(f"ls -lh {plugin_path} | grep '.jar$'")
-        lines = result.stdout.strip().split('\n') if result.stdout.strip() else []
+        lines = result.stdout.strip().split('\\n') if result.stdout.strip() else []
         plugins = []
         for line in lines:
             parts = line.split()
@@ -282,7 +443,7 @@ async def list_plugins():
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error listing plugins: {str(e)}")
 
-@app.post("/api/plugins/{action}/{plugin}", response_model=ActionResponse)
+@app.post("/api/plugins/{action}/{plugin}", response_model=ActionResponse, dependencies=[Depends(verify_api_key)])
 async def plugin_action(action: str, plugin: str):
     plugin_path = f"/opt/minecraft/plugins/{plugin}"
     if action == "delete":
@@ -292,14 +453,14 @@ async def plugin_action(action: str, plugin: str):
         return ActionResponse(success=True, message=f"Plugin {plugin} removed successfully.")
     raise HTTPException(status_code=400, detail="Invalid action. Use delete.")
 
-@app.get("/api/plugins/export/{plugin}")
+@app.get("/api/plugins/export/{plugin}", dependencies=[Depends(verify_api_key)])
 async def export_plugin(plugin: str):
     plugin_path = f"/opt/minecraft/plugins/{plugin}"
     if not os.path.exists(plugin_path):
         raise HTTPException(status_code=404, detail="Plugin not found.")
     return FileResponse(plugin_path, filename=plugin, media_type="application/java-archive")
 
-@app.post("/api/plugins/upload")
+@app.post("/api/plugins/upload", dependencies=[Depends(verify_api_key)])
 async def upload_plugin(file: UploadFile = File(...)):
     if not file.filename.endswith(".jar"):
         return ActionResponse(success=False, message="Only .jar files are allowed.")
