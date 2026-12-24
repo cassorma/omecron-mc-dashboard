@@ -2,20 +2,22 @@ import subprocess
 import psutil
 import struct
 import socket
-from fastapi import FastAPI, HTTPException
+import os
+import datetime
+import shutil
+from fastapi import FastAPI, HTTPException, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from typing import Dict, List, Optional
 from mcrcon import MCRcon
 
 app = FastAPI(title="Omecron MC Dashboard API")
 
-# Configuration
-RCON_PASSWORD = "r7TpK9TV9OjL4N0d09OZDWC1"
-RCON_HOST = "10.20.209.113"
+# Configuration - Secrets are now pulled from environment variables
+RCON_PASSWORD = os.environ.get("RCON_PASSWORD", "default_fallback_if_needed")
+RCON_HOST = "127.0.0.1"
 RCON_PORT = 25575
-SSH_KEY = "/home/ezra/.ssh/id_rsa_minecraft"
-SSH_USER_HOST = "root@10.20.209.113"
 
 # Service Mapping
 SERVICES_MAP = {
@@ -25,7 +27,6 @@ SERVICES_MAP = {
     "lazymc": {"config": "/opt/lazymc/lazymc.toml", "logs": None, "systemd": None},
 }
 
-# Enable CORS for the React frontend
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"], 
@@ -38,6 +39,7 @@ class ServiceStatus(BaseModel):
     name: str
     status: str
     pid: Optional[int] = None
+    uptime: Optional[str] = None
 
 class SystemHealth(BaseModel):
     cpu_usage: float
@@ -97,26 +99,26 @@ class RCONClient:
         payload = data[2:].decode('utf-8', errors='replace')
         return (request_id, payload)
 
-def run_ssh(command: str):
-    return subprocess.run(
-        ["ssh", "-i", SSH_KEY, "-o", "StrictHostKeyChecking=no", SSH_USER_HOST, command],
-        capture_output=True,
-        text=True
-    )
+def run_local(command: str):
+    return subprocess.run(["sh", "-c", command], capture_output=True, text=True)
 
 def get_service_status(service_id: str) -> ServiceStatus:
     service_name = SERVICES_MAP[service_id]["systemd"]
     if not service_name:
         return ServiceStatus(name=service_id, status="unknown")
     try:
-        result = run_ssh(f"systemctl is-active {service_name}")
+        result = run_local(f"systemctl is-active {service_name}")
         status = "online" if result.stdout.strip() == "active" else "offline"
         pid = None
+        uptime = "N/A"
         if status == "online":
-            pid_result = run_ssh(f"systemctl show {service_name} --property=MainPID")
+            pid_result = run_local(f"systemctl show {service_name} --property=MainPID")
             pid_str = pid_result.stdout.strip().split("=")[-1]
             pid = int(pid_str) if pid_str and pid_str != "0" else None
-        return ServiceStatus(name=service_id, status=status, pid=pid)
+            up_result = run_local(f"systemctl show {service_name} --property=ActiveEnterTimestamp")
+            up_str = up_result.stdout.strip().split("=")[-1]
+            uptime = up_str if up_str else "N/A"
+        return ServiceStatus(name=service_id, status=status, pid=pid, uptime=uptime)
     except Exception as e:
         return ServiceStatus(name=service_id, status=f"error: {str(e)}")
 
@@ -146,7 +148,7 @@ async def control_service(action: str, service: str):
     if not svc_name:
         return ActionResponse(success=False, message="Service has no systemd unit.")
     try:
-        run_ssh(f"systemctl {action} {svc_name}")
+        run_local(f"systemctl {action} {svc_name}")
         return ActionResponse(success=True, message=f"Service {service} {action}ed successfully.")
     except Exception as e:
         return ActionResponse(success=False, message=f"Failed: {str(e)}")
@@ -164,7 +166,7 @@ async def get_config(service: str):
     if service not in SERVICES_MAP:
         raise HTTPException(status_code=400, detail="Service not found.")
     path = SERVICES_MAP[service]["config"]
-    result = run_ssh(f"cat {path}")
+    result = run_local(f"cat {path}")
     if result.returncode != 0:
         raise HTTPException(status_code=500, detail=f"Could not read config: {result.stderr}")
     return {"content": result.stdout}
@@ -176,12 +178,12 @@ async def save_config(service: str, req: ConfigRequest):
     path = SERVICES_MAP[service]["config"]
     escaped_content = req.content.replace("'", "'\\''")
     cmd = f"printf '%s' '{escaped_content}' > {path}"
-    result = run_ssh(cmd)
+    result = run_local(cmd)
     if result.returncode != 0:
         return ActionResponse(success=False, message=f"Failed to save config: {result.stderr}")
     svc_name = SERVICES_MAP[service]["systemd"]
     if svc_name:
-        run_ssh(f"systemctl restart {svc_name}")
+        run_local(f"systemctl restart {svc_name}")
     return ActionResponse(success=True, message=f"Configuration for {service} updated and service restarted.")
 
 @app.get("/api/logs/{service}")
@@ -192,14 +194,122 @@ async def get_logs(service: str):
     if not path:
         svc_name = SERVICES_MAP[service]["systemd"]
         if svc_name:
-            result = run_ssh(f"journalctl -u {svc_name} -n 100 --no-pager")
+            result = run_local(f"journalctl -u {svc_name} -n 100 --no-pager")
         else:
             return {"logs": "No logs available for this service."}
     else:
-        result = run_ssh(f"tail -n 100 {path}")
+        result = run_local(f"tail -n 100 {path}")
     if result.returncode != 0:
         return {"logs": f"Error reading logs: {result.stderr}"}
     return {"logs": result.stdout}
+
+@app.get("/api/worlds")
+async def list_worlds():
+    world_path = "/opt/minecraft/world"
+    try:
+        result = run_local(f"find {world_path} -maxdepth 1 -mindepth 1 -type d -exec du -sh {{}} +")
+        lines = result.stdout.strip().split('\n') if result.stdout.strip() else []
+        worlds = []
+        for line in lines:
+            parts = line.split('\t')
+            if len(parts) >= 2:
+                worlds.append({"name": os.path.basename(parts[1]), "size": parts[0]})
+        return {"worlds": worlds}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Error listing worlds: {str(e)}")
+
+@app.post("/api/worlds/{action}/{world}", response_model=ActionResponse)
+async def world_action(action: str, world: str):
+    world_path = f"/opt/minecraft/world/{world}"
+    if action == "delete" or action == "reset":
+        result = run_local(f"rm -rf {world_path}")
+        if result.returncode != 0:
+            return ActionResponse(success=False, message=f"Failed to {action} world: {result.stderr}")
+        return ActionResponse(success=True, message=f"World {world} {action}ed successfully.")
+    elif action == "backup":
+        timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+        backup_path = f"/opt/minecraft/backups/{world}_{timestamp}.tar.gz"
+        run_local(f"mkdir -p /opt/minecraft/backups")
+        result = run_local(f"tar -czf {backup_path} -C /opt/minecraft/world {world}")
+        if result.returncode != 0:
+            return ActionResponse(success=False, message=f"Backup failed: {result.stderr}")
+        return ActionResponse(success=True, message=f"Backup created at {backup_path}")
+    raise HTTPException(status_code=400, detail="Invalid action. Use delete, reset, or backup.")
+
+@app.get("/api/worlds/export/{world}")
+async def export_world(world: str):
+    world_path = f"/opt/minecraft/world/{world}"
+    if not os.path.exists(world_path):
+        raise HTTPException(status_code=404, detail="World not found.")
+    
+    export_filename = f"{world}_export.tar.gz"
+    export_path = f"/tmp/{export_filename}"
+    
+    result = run_local(f"tar -czf {export_path} -C /opt/minecraft/world {world}")
+    if result.returncode != 0:
+        raise HTTPException(status_code=500, detail=f"Export failed: {result.stderr}")
+    
+    return FileResponse(export_path, filename=export_filename, media_type="application/gzip")
+
+@app.post("/api/worlds/upload")
+async def upload_world(file: UploadFile = File(...)):
+    try:
+        temp_path = f"/tmp/{file.filename}"
+        with open(temp_path, "wb") as buffer:
+            shutil.copyfileobj(file.file, buffer)
+        
+        result = run_local(f"tar -xzf {temp_path} -C /opt/minecraft/world")
+        if result.returncode != 0:
+            return ActionResponse(success=False, message=f"Upload failed: {result.stderr}")
+        
+        os.remove(temp_path)
+        return ActionResponse(success=True, message=f"World {file.filename} uploaded successfully.")
+    except Exception as e:
+        return ActionResponse(success=False, message=f"Unexpected error: {str(e)}")
+
+@app.get("/api/plugins")
+async def list_plugins():
+    plugin_path = "/opt/minecraft/plugins"
+    try:
+        result = run_local(f"ls -lh {plugin_path} | grep '.jar$'")
+        lines = result.stdout.strip().split('\n') if result.stdout.strip() else []
+        plugins = []
+        for line in lines:
+            parts = line.split()
+            if len(parts) >= 5:
+                plugins.append({"name": parts[-1], "size": parts[4]})
+        return {"plugins": plugins}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Error listing plugins: {str(e)}")
+
+@app.post("/api/plugins/{action}/{plugin}", response_model=ActionResponse)
+async def plugin_action(action: str, plugin: str):
+    plugin_path = f"/opt/minecraft/plugins/{plugin}"
+    if action == "delete":
+        result = run_local(f"rm {plugin_path}")
+        if result.returncode != 0:
+            return ActionResponse(success=False, message=f"Failed to delete plugin: {result.stderr}")
+        return ActionResponse(success=True, message=f"Plugin {plugin} removed successfully.")
+    raise HTTPException(status_code=400, detail="Invalid action. Use delete.")
+
+@app.get("/api/plugins/export/{plugin}")
+async def export_plugin(plugin: str):
+    plugin_path = f"/opt/minecraft/plugins/{plugin}"
+    if not os.path.exists(plugin_path):
+        raise HTTPException(status_code=404, detail="Plugin not found.")
+    return FileResponse(plugin_path, filename=plugin, media_type="application/java-archive")
+
+@app.post("/api/plugins/upload")
+async def upload_plugin(file: UploadFile = File(...)):
+    if not file.filename.endswith(".jar"):
+        return ActionResponse(success=False, message="Only .jar files are allowed.")
+    try:
+        dest_path = f"/opt/minecraft/plugins/{file.filename}"
+        with open(dest_path, "wb") as buffer:
+            shutil.copyfileobj(file.file, buffer)
+        return ActionResponse(success=True, message=f"Plugin {file.filename} uploaded successfully.")
+    except Exception as e:
+        return ActionResponse(success=False, message=f"Unexpected error: {str(e)}")
 
 if __name__ == "__main__":
     import uvicorn
