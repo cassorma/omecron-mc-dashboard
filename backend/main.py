@@ -14,13 +14,11 @@ from mcrcon import MCRcon
 
 app = FastAPI(title="Omecron MC Dashboard API")
 
-# Configuration - Secrets are now pulled from environment variables
 RCON_PASSWORD = os.environ.get("RCON_PASSWORD", "default_fallback_if_needed")
 RCON_HOST = "127.0.0.1"
 RCON_PORT = 25575
 API_KEY = os.environ.get("DASHBOARD_API_KEY", "change-me-immediately")
 
-# Service Mapping
 SERVICES_MAP = {
     "velocity": {"config": "/opt/velocity/velocity.toml", "logs": "/opt/velocity/logs/latest.log", "systemd": "velocity.service"},
     "geyser": {"config": "/opt/geyser/config.yml", "logs": "/opt/geyser/logs/latest.log", "systemd": "geyser.service"},
@@ -36,7 +34,6 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# --- Security Dependency ---
 async def verify_api_key(x_api_key: str = Header(None)):
     if x_api_key != API_KEY:
         raise HTTPException(status_code=403, detail="Invalid or missing API Key")
@@ -143,7 +140,6 @@ class ServerMetrics(BaseModel):
     jvm_heap_usage: float
 
 def get_jvm_heap_usage() -> float:
-    """Estimate JVM heap usage by finding the Paper process."""
     try:
         for proc in psutil.process_iter(['pid', 'name', 'cmdline']):
             if proc.info['cmdline'] and any('paper' in s.lower() or 'spigot' in s.lower() for s in proc.info['cmdline']):
@@ -154,39 +150,27 @@ def get_jvm_heap_usage() -> float:
 
 def get_server_metrics() -> ServerMetrics:
     client = RCONClient(RCON_HOST, RCON_PORT, RCON_PASSWORD)
-    
     tps_raw = client.send_command("tps")
     try:
         tps_val = float(tps_raw.split(",")[0].replace("TPS: ", "").strip())
     except:
         tps_val = 0.0
-        
     list_raw = client.send_command("list")
     try:
         parts = list_raw.split(" of ")
         online = int(parts[0].split("There are ")[1])
         max_players = int(parts[1].split(" players online:")[0])
-        
         names_part = list_raw.split("players online:")[-1].strip()
         player_list = [name.strip() for name in names_part.split(",")] if names_part else []
     except:
         online, max_players, player_list = 0, 100, []
-        
     hib_status = "Unknown"
     res = run_local("systemctl is-active lazymc")
     if res.stdout.strip() == "active":
         hib_status = "Hibernating/Idle"
     else:
         hib_status = "Active/Wake"
-        
-    return ServerMetrics(
-        tps=tps_val, 
-        players_online=online, 
-        players_max=max_players, 
-        player_list=player_list, 
-        hibernation_state=hib_status,
-        jvm_heap_usage=get_jvm_heap_usage()
-    )
+    return ServerMetrics(tps=tps_val, players_online=online, players_max=max_players, player_list=player_list, hibernation_state=hib_status, jvm_heap_usage=get_jvm_heap_usage())
 
 @app.get("/api/metrics", response_model=ServerMetrics, dependencies=[Depends(verify_api_key)])
 async def get_metrics():
@@ -200,20 +184,12 @@ async def health_check():
 async def get_dashboard_status():
     services_info = [get_service_status(sid) for sid in SERVICES_MAP]
     ram = psutil.virtual_memory()
-    
     try:
         disk = shutil.disk_usage("/opt/minecraft")
         disk_pct = (disk.used / disk.total) * 100
     except:
         disk_pct = 0.0
-
-    system_info = SystemHealth(
-        cpu_usage=psutil.cpu_percent(interval=1),
-        ram_usage=ram.percent,
-        ram_total=ram.total,
-        ram_used=ram.used,
-        disk_usage=disk_pct
-    )
+    system_info = SystemHealth(cpu_usage=psutil.cpu_percent(interval=1), ram_usage=ram.percent, ram_total=ram.total, ram_used=ram.used, disk_usage=disk_pct)
     return DashboardStatus(services=services_info, system=system_info)
 
 @app.post("/api/service/{action}/{service}", response_model=ActionResponse, dependencies=[Depends(verify_api_key)])
@@ -241,15 +217,9 @@ async def send_rcon_command(req: CommandRequest):
 
 @app.post("/api/players/action", response_model=ActionResponse, dependencies=[Depends(verify_api_key)])
 async def player_action(req: PlayerActionRequest):
-    action_map = {
-        "kick": f"kick {req.player} Dashboard Management",
-        "ban": f"ban {req.player} Banned via Dashboard",
-        "op": f"op {req.player}",
-        "deop": f"deop {req.player}"
-    }
+    action_map = {"kick": f"kick {req.player} Dashboard Management", "ban": f"ban {req.player} Banned via Dashboard", "op": f"op {req.player}", "deop": f"deop {req.player}"}
     if req.action not in action_map:
         raise HTTPException(status_code=400, detail="Invalid action.")
-    
     client = RCONClient(RCON_HOST, RCON_PORT, RCON_PASSWORD)
     response = client.send_command(action_map[req.action])
     return ActionResponse(success=True, message=response)
@@ -332,7 +302,6 @@ async def world_action(action: str, world: str):
         world_path = f"/opt/minecraft/world/{world}"
         tar_context = "/opt/minecraft/world"
         tar_target = world
-
     if action == "delete" or action == "reset":
         if world == "world":
             return ActionResponse(success=False, message="Cannot delete the primary world directory.")
@@ -355,7 +324,7 @@ async def list_backups():
     backup_path = "/opt/minecraft/backups"
     try:
         result = run_local(f"ls -lh {backup_path}")
-        lines = result.stdout.strip().split('\\n') if result.stdout.strip() else []
+        lines = result.stdout.strip().split('\n') if result.stdout.strip() else []
         backups = []
         for line in lines:
             parts = line.split()
@@ -370,7 +339,6 @@ async def restore_backup(backup_name: str):
     backup_path = f"/opt/minecraft/backups/{backup_name}"
     if not os.path.exists(backup_path):
         raise HTTPException(status_code=404, detail="Backup not found.")
-    
     result = run_local(f"tar -xzf {backup_path} -C /opt/minecraft/world")
     if result.returncode != 0:
         return ActionResponse(success=False, message=f"Restore failed: {result.stderr}")
@@ -386,17 +354,13 @@ async def export_world(world: str):
         world_path = f"/opt/minecraft/world/{world}"
         tar_context = "/opt/minecraft/world"
         tar_target = world
-        
     if not os.path.exists(world_path):
         raise HTTPException(status_code=404, detail="World not found.")
-    
     export_filename = f"{world}_export.tar.gz"
     export_path = f"/tmp/{export_filename}"
-    
     result = run_local(f"tar -czf {export_path} -C {tar_context} {tar_target}")
     if result.returncode != 0:
         raise HTTPException(status_code=500, detail=f"Export failed: {result.stderr}")
-    
     return FileResponse(export_path, filename=export_filename, media_type="application/gzip")
 
 @app.post("/api/worlds/upload", dependencies=[Depends(verify_api_key)])
@@ -405,11 +369,9 @@ async def upload_world(file: UploadFile = File(...)):
         temp_path = f"/tmp/{file.filename}"
         with open(temp_path, "wb") as buffer:
             shutil.copyfileobj(file.file, buffer)
-        
         result = run_local(f"tar -xzf {temp_path} -C /opt/minecraft/world")
         if result.returncode != 0:
             return ActionResponse(success=False, message=f"Upload failed: {result.stderr}")
-        
         os.remove(temp_path)
         return ActionResponse(success=True, message=f"World {file.filename} uploaded successfully.")
     except Exception as e:
@@ -419,13 +381,19 @@ async def upload_world(file: UploadFile = File(...)):
 async def list_plugins():
     plugin_path = "/opt/minecraft/plugins"
     try:
-        result = run_local(f"ls -lh {plugin_path} | grep '.jar$'")
-        lines = result.stdout.strip().split('\\n') if result.stdout.strip() else []
+        files = os.listdir(plugin_path)
         plugins = []
-        for line in lines:
-            parts = line.split()
-            if len(parts) >= 5:
-                plugins.append({"name": parts[-1], "size": parts[4]})
+        for f in files:
+            if f.endswith('.jar'):
+                full_path = os.path.join(plugin_path, f)
+                size_bytes = os.path.getsize(full_path)
+                size_str = "0B"
+                for unit in ['B', 'KB', 'MB', 'GB']:
+                    if size_bytes < 1024:
+                        size_str = f"{size_bytes:.1f}{unit}"
+                        break
+                    size_bytes /= 1024
+                plugins.append({"name": f, "size": size_str})
         return {"plugins": plugins}
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error listing plugins: {str(e)}")
