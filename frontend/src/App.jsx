@@ -23,11 +23,11 @@ const CONFIG_CATEGORIES = {
   }
 };
 
-const Dashboard = ({ data, metrics, fetchStatus, fetchMetrics }) => (
+const Dashboard = ({ data, metrics, fetchStatus, fetchMetrics, restartAll }) => (
   <div className="space-y-6">
     <div className="flex justify-between items-center">
       <h2 className="text-white font-bold uppercase text-xs tracking-widest">System Overview</h2>
-      <button onClick={() => { fetchStatus(); fetchMetrics(); }} className="px-3 py-1 bg-[#242424] text-gray-400 rounded-sm text-[10px] font-bold hover:bg-[#333] transition-all uppercase">Refresh All</button>
+      <div className="flex gap-2"><button onClick={() => { fetchStatus(); fetchMetrics(); }} className="px-3 py-1 bg-[#242424] text-gray-400 rounded-sm text-[10px] font-bold hover:bg-[#333] transition-all uppercase">Refresh All</button> <button onClick={restartAll} className="px-3 py-1 bg-red-900/30 text-red-400 border border-red-900/50 rounded-sm text-[10px] font-bold hover:bg-red-900/50 transition-all uppercase">Restart All</button></div>
     </div>
     <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
       <div className="bg-[#161616] border border-[#242424] rounded-sm p-4 space-y-4 shadow-lg">
@@ -491,6 +491,21 @@ function App() {
     return response;
   };
 
+  
+  const restartAllServices = async () => {
+    if (!window.confirm("Are you sure you want to restart ALL services? This will temporarily disconnect all players.")) return;
+    try {
+      const response = await apiFetch('/api/services/restart-all', { method: 'POST' });
+      const result = await response.json();
+      if (result.success) alert(result.message);
+      else alert("Error: " + result.message);
+      fetchStatus();
+      fetchMetrics();
+    } catch (err) {
+      alert('Failed to restart all services');
+    }
+  };
+
   const fetchStatus = async () => {
     try {
       const response = await apiFetch('/api/status');
@@ -905,7 +920,7 @@ function App() {
         </nav>
       </aside>
       <main className="flex-1 p-6 overflow-auto">
-        {activeTab === 'dashboard' && <Dashboard data={data} metrics={metrics} fetchStatus={fetchStatus} fetchMetrics={fetchMetrics} />}
+        {activeTab === 'dashboard' && <Dashboard data={data} metrics={metrics} fetchStatus={fetchStatus} fetchMetrics={fetchMetrics} restartAll={restartAllServices} />}
         {activeTab === 'console' && <Console consoleInput={consoleInput} setConsoleInput={setConsoleInput} consoleLogs={consoleLogs} sendRconCommand={sendRconCommand} />}
         {activeTab === 'config' && <Config selectedConfigSvc={selectedConfigSvc} setSelectedConfigSvc={setSelectedConfigSvc} configContent={configContent} setConfigContent={setConfigContent} configMode={configMode} setConfigMode={setConfigMode} structuredConfig={structuredConfig} setStructuredConfig={setStructuredConfig} pendingChanges={pendingChanges} setPendingChanges={setPendingChanges} isSavingConfig={isSavingConfig} saveConfig={saveConfig} saveStructuredConfig={saveStructuredConfig} loadConfig={loadConfig} loadStructuredConfig={loadStructuredConfig} CONFIG_CATEGORIES={CONFIG_CATEGORIES} />}
         {activeTab === 'logs' && <Logs selectedLogSvc={selectedLogSvc} setSelectedLogSvc={setSelectedLogSvc} logContent={logContent} isFetchingLogs={isFetchingLogs} fetchLogs={fetchLogs} />}
