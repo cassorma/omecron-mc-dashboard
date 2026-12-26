@@ -79,11 +79,12 @@ const Dashboard = ({ data, metrics, fetchStatus, fetchMetrics, restartAll }) => 
             <div key={i} className="flex items-center justify-between p-2 bg-black border border-[#222] rounded-sm">
               <span className="text-gray-400 font-bold uppercase tracking-tight">{svc.name}</span>
               <div className="flex items-center gap-2">
+                <button onClick={() => restartService(svc.id)} className="px-2 py-0.5 bg-[#222] text-gray-500 hover:text-white border border-[#333] rounded-sm text-[9px] font-bold uppercase transition-all mr-1">Restart</button>
                 <div className={"w-2 h-2 rounded-full " + (svc.status === 'online' ? 'bg-green-500 shadow-[0_0_5px_rgba(34,197,94,0.5)]' : 'bg-red-500 shadow-[0_0_5px_rgba(239,68,68,0.5)]')}></div>
                 <span className={"text-[10px] font-bold uppercase " + (svc.status === 'online' ? 'text-green-500' : 'text-red-500')}>{svc.status}</span>
               </div>
             </div>
-          ))}
+    ))}
         </div>
       </div>
     </div>
@@ -492,6 +493,26 @@ function App() {
   };
 
   
+  
+  const restartService = async (serviceId) => {
+    try {
+      const response = await apiFetch('/api/services/control', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ service: serviceId, action: 'restart' }),
+      });
+      const result = await response.json();
+      if (result.success) {
+        // No alert for individual restarts to avoid spam; just refresh
+        fetchStatus();
+      } else {
+        alert("Error: " + result.message);
+      }
+    } catch (err) {
+      alert('Failed to restart service');
+    }
+  };
+
   const restartAllServices = async () => {
     if (!window.confirm("Are you sure you want to restart ALL services? This will temporarily disconnect all players.")) return;
     try {
@@ -920,7 +941,7 @@ function App() {
         </nav>
       </aside>
       <main className="flex-1 p-6 overflow-auto">
-        {activeTab === 'dashboard' && <Dashboard data={data} metrics={metrics} fetchStatus={fetchStatus} fetchMetrics={fetchMetrics} restartAll={restartAllServices} />}
+        {activeTab === 'dashboard' && <Dashboard data={data} metrics={metrics} fetchStatus={fetchStatus} fetchMetrics={fetchMetrics} restartAll={restartAllServices} restartService={restartService} />}
         {activeTab === 'console' && <Console consoleInput={consoleInput} setConsoleInput={setConsoleInput} consoleLogs={consoleLogs} sendRconCommand={sendRconCommand} />}
         {activeTab === 'config' && <Config selectedConfigSvc={selectedConfigSvc} setSelectedConfigSvc={setSelectedConfigSvc} configContent={configContent} setConfigContent={setConfigContent} configMode={configMode} setConfigMode={setConfigMode} structuredConfig={structuredConfig} setStructuredConfig={setStructuredConfig} pendingChanges={pendingChanges} setPendingChanges={setPendingChanges} isSavingConfig={isSavingConfig} saveConfig={saveConfig} saveStructuredConfig={saveStructuredConfig} loadConfig={loadConfig} loadStructuredConfig={loadStructuredConfig} CONFIG_CATEGORIES={CONFIG_CATEGORIES} />}
         {activeTab === 'logs' && <Logs selectedLogSvc={selectedLogSvc} setSelectedLogSvc={setSelectedLogSvc} logContent={logContent} isFetchingLogs={isFetchingLogs} fetchLogs={fetchLogs} />}
