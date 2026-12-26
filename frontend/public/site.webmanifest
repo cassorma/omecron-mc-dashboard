@@ -1,0 +1,14 @@
+{
+  "name": "Minecraft Admin",
+  "short_name": "MC Admin",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ],
+  "theme_color": "#0c0c0c",
+  "background_color": "#0c0c0c",
+  "display": "standalone"
+}
