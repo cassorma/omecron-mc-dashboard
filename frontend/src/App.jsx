@@ -868,7 +868,7 @@ function App() {
       )}
       <aside className="w-56 bg-[#161616] border-r border-[#242424] flex flex-col">
         <div className="p-5 border-b border-[#242424] flex items-center gap-3 bg-[#1a1a1a]">
-          <div className="w-6 h-6 bg-blue-500 rounded-sm shadow-[0_0_10px_rgba(59,130,246,0.5)] flex items-center justify-center text-white font-bold text-[10px]"><span className="inline-block ">Ω</span></div>
+          <div className="w-6 h-6 shadow-[0_0_10px_rgba(59,130,246,0.5)] rounded-xl overflow-hidden"><img src="/favicon.svg" className="w-full h-full object-cover" alt="logo" /></div>
           <span className="font-bold tracking-tight uppercase text-white text-sm">Minecraft Admin</span>
         </div>
         <nav className="flex-1 p-3 space-y-1">
