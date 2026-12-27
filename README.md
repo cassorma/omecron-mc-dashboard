@@ -4,7 +4,7 @@ A professional, industry-standard administrative interface designed specifically
 
 ## 🚀 Overview
 
-The Omecron MC Dashboard provides a "single-pane-of-glass" view into the state of the Minecraft server cluster. Unlike generic panels, this dashboard is purpose-built to handle the **Hibernating Proxy Architecture** (Velocity -> LazyMC -> Paper), allowing administrators to monitor health, manage players, and control server state without needing direct SSH access.
+The Omecron MC Dashboard provides a "single-pane-of-glass" view into the state of the Minecraft server cluster. Purpose-built for the **Hibernating Proxy Architecture** (Velocity -> LazyMC -> Paper), it allows administrators to monitor health, manage instances, and control server state with high precision.
 
 ## 🛠 Technical Architecture
 
@@ -13,58 +13,35 @@ The Omecron MC Dashboard provides a "single-pane-of-glass" view into the state o
 
 ### Tech Stack
 - **Backend**: Python 3.11+ / [FastAPI](https://fastapi.tiangolo.com/)
-  - High-performance asynchronous asynchronous API.
+  - High-performance asynchronous API.
   - Integration with `systemd` for service control.
-  - RCON integration for real-time server commands.
+  - **Metrics-Siphon Sidecar**: A dedicated background agent that pushes server health data to a local cache, ensuring 100% reliability even if the server's RCON thread hangs.
 - **Frontend**: [React](https://react.dev/) / [Tailwind CSS](https://tailwindcss.com/)
-  - BSM-inspired (Bedrock Server Manager) dark-mode UI.
-  - High-density layout for maximum information visibility.
+  - BSM-inspired (Bedrock Server Manager) obsidian-palette UI.
+  - High-density "Tool" layout for maximum information visibility.
 - **Deployment**: Nginx Reverse Proxy / API Key Authentication.
 
 ## ✨ Key Features
 
-### 📊 Real-Time Monitoring
-- **System Health**: Live CPU, RAM, and Disk telemetry from the Proxmox LXC container.
-- **JVM Heap**: Live tracking of the Paper server's memory usage.
-- **Player Analytics**: Real-time player counts and player list.
+### 📊 Reliability-First Monitoring
+- **JVM Heap & State**: Live tracking via process-level monitoring (bypassing RCON for core health metrics).
+- **TPS Tracking**: Implements a multi-stage fetch (RCON -> Log Scraping) to ensure reporting even during server instability.
 - **Hibernation State**: Visual indicator showing if the backend is `Active/Wake` or `Hibernating/Idle`.
 
 ### 🎮 Remote Control
-- **Service Management**: One-click Start/Stop/Restart for Velocity, Geyser, and Paper.
-- **RCON Console**: Full-featured web console for sending direct server commands.
+- **Service Management**: Individual and Global "Restart All" controls for Velocity, Geyser, and Paper.
+- **RCON Console**: Full-featured web console running on port `25580`.
 - **User Management**: Interface for LuckPerms permission editing and player moderation (Kick/Ban/Op).
 
-### ⚙️ Configuration & Management
-- **Config Editor**: Web-based editing of `velocity.toml`, `lazymc.toml`, and `server.properties` with automatic service restarts.
-- **Log Viewer**: Access to systemd journals and server logs.
-- **World Manager**: Create backups, export worlds, and upload new world data.
-- **Plugin Manager**: List installed plugins, export them, or remove them.
+### ⚙️ Data & Config Management
+- **Instance & Data Center**: A unified hub for managing worlds, executing full-server backups, and restoring data.
+- **Structured Config Editor**: Categorized editing of `velocity.toml`, `lazymc.toml`, and `server.properties` with a "Pending Changes" workflow.
+- **Audit Logs**: Comprehensive logging of all administrative actions performed via the dashboard.
+- **Plugin Manager**: Full visibility into installed `.jar` files with export/removal capabilities.
 
-## ⚠️ Dependencies & Limitations
-- **TPS Reporting**: Requires the [spark](https://spark.lucko.me/) plugin to be installed on the Paper server for accurate real-time TPS tracking.
-- **Geyser Uptime**: Geyser is integrated as a Velocity plugin. Its uptime is reported as the uptime of the Velocity proxy process.
-
-## 🔐 Security
-The API is secured via a mandatory `X-API-Key` header. Access is restricted to authorized administrative keys stored in the backend environment.
-
-## 🗺 Roadmap
-
-- [x] **Phase 1: Foundation**
-  - [x] Initialize Backend API and basic systemd integration.
-  - [x] Develop BSM-inspired Frontend layout.
-  - [x] Implement basic Server Status (Online/Offline).
-- [x] **Phase 2: Control & Monitoring**
-  - [x] Implement RCON command execution.
-  - [x] Add live CPU/RAM telemetry.
-  - [x] Implement Player List and Moderation tools.
-- [x] **Phase 3: Configuration & Logs**
-  - [x] Build config-editing interface for `velocity.toml` and `lazymc.toml`.
-  - [x] Implement real-time log streaming.
-- [x] **Phase 4: Hardening & Deployment**
-  - [x] Implement API Key Authentication.
-  - [x] Set up Nginx reverse proxy.
-  - [x] Implement JVM Heap and Disk telemetry.
-  - [x] Final integration testing and deployment.
+## 🛠 Infrastructure Hardening
+- **Robust Hibernation**: Implements a custom `stop_server.sh` wrapper that attempts a graceful shutdown but executes a `pkill -9` fallback to guarantee the server sleeps.
+- **Secure Access**: The API is secured via a mandatory `X-API-Key` header.
 
 ## 📦 Installation (Development)
 
